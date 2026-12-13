@@ -100,11 +100,11 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             }
             if(step.equals("register-repeat")){
                 String first=registrationPassword.remove(id);pending.remove(id);if(first==null||!first.equals(secret)){p.sendMessage("Пароли не совпали. Повтори /register.");return;}
-                accountStore.register(p.getName(),id,secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
+                accountStore.register(p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
             }
             if(step.equals("login")){
                 pending.remove(id);AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
-                boolean valid=account!=null&&account.id().equals(id);
+                boolean valid=account!=null;
                 if(valid){authenticated.add(id);deadlines.remove(id);failures.remove(id);p.sendMessage("Авторизация прошла успешно.");}else{int n=failures.merge(id,1,Integer::sum);p.sendMessage("Неверный пароль. Попыток: "+n+"/5");if(n>=5){lockedUntil.put(id,System.currentTimeMillis()+300000);p.kick(Component.text("Слишком много неверных паролей."));}}return;
             }
             if(step.equals("change-current")){
