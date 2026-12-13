@@ -6,3 +6,4 @@ commands:
   register: {description: Register account, usage: /register}
   login: {description: Login, usage: /login}
   changepassword: {description: Change password, usage: /changepassword}
+  cancel: {description: Cancel current authentication input, usage: /cancel}
