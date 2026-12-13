@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -34,6 +35,7 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public final class MorHollowAuth extends JavaPlugin implements Listener {
+    private static final MiniMessage MINI = MiniMessage.miniMessage();
     private static final int ITERATIONS = 210000;
     private static final SecureRandom RANDOM = new SecureRandom();
     private final Set<UUID> authenticated = ConcurrentHashMap.newKeySet();
@@ -71,6 +73,7 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
                 pending.put(id,"login");p.sendMessage("Введи пароль в чат. Сообщение не будет опубликовано.");
                 return true;
             }
+            if(name.equals("cancel")){ boolean cancelled=pending.remove(p.getUniqueId())!=null; registrationPassword.remove(p.getUniqueId()); sendText(p,cancelled ? "Ввод отменён." : "Сейчас нет активного ввода."); return true; }
             if(name.equals("changepassword")){
                 if(!isAuthenticated(p.getUniqueId())){p.sendMessage("Сначала войди в аккаунт.");return true;}
                 if(args.length!=0){p.sendMessage("Для безопасности введи /changepassword без пароля.");return true;}
@@ -79,7 +82,7 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         } catch(Exception e){getLogger().severe("Account operation failed: "+e.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");return true;}
         return false;
     }
-    @EventHandler public void join(PlayerJoinEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+e.getPlayer().getName().toLowerCase(Locale.ROOT);e.getPlayer().sendMessage("§5MorHollow §8/ §dАвторизация");e.getPlayer().sendMessage(accounts.contains(key+".hash")?"§7Войди: §f/login <пароль>":"§7Создай аккаунт: §f/register <пароль> <повтор>");}
+    @EventHandler public void join(PlayerJoinEvent e){Player p=e.getPlayer();UUID id=p.getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+p.getName().toLowerCase(Locale.ROOT);sendHeader(p,"АВТОРИЗАЦИЯ");if(accounts.contains(key+".hash")){sendText(p,"Аккаунт найден. Для входа введи <#B49AFF>/login</#B49AFF>.");}else{sendText(p,"Аккаунт не найден. Для регистрации введи <#B49AFF>/register</#B49AFF>.");}sendText(p,"Пароль вводится следующим сообщением и не публикуется.");sendText(p,"Для отмены ввода: <#B49AFF>/cancel</#B49AFF>.");}
     @EventHandler public void quit(PlayerQuitEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.remove(id);failures.remove(id);pending.remove(id);registrationPassword.remove(id);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void move(PlayerMoveEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId())&&e.getTo()!=null&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getZ()!=e.getTo().getZ()))e.setTo(e.getFrom());}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void chat(AsyncChatEvent e){
@@ -97,7 +100,7 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             }
             if(step.equals("register-repeat")){
                 String first=registrationPassword.remove(id);pending.remove(id);if(first==null||!first.equals(secret)){p.sendMessage("Пароли не совпали. Повтори /register.");return;}
-                accountStore.register(p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
+                accountStore.register(p.getName(),id,secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
             }
             if(step.equals("login")){
                 pending.remove(id);AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
@@ -112,10 +115,12 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             if(step.equals("change-new")){pending.remove(id);int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){p.sendMessage("Недопустимая длина нового пароля.");return;}byte[] salt=new byte[16];RANDOM.nextBytes(salt);accounts.set(key+".salt",Base64.getEncoder().encodeToString(salt));accounts.set(key+".hash",Base64.getEncoder().encodeToString(derive(secret.toCharArray(),salt,ITERATIONS)));saveAccounts();p.sendMessage("Пароль изменён.");}
         }catch(Exception ex){pending.remove(id);registrationPassword.remove(id);getLogger().severe("Account operation failed: "+ex.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");}
     }
-    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void command(PlayerCommandPreprocessEvent e){if(isAuthenticated(e.getPlayer().getUniqueId()))return;String c=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);if(!Set.of("/login","/register","/changepassword").contains(c)){e.setCancelled(true);e.getPlayer().sendMessage("Сначала авторизуйся: /login или /register.");}}
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void command(PlayerCommandPreprocessEvent e){if(isAuthenticated(e.getPlayer().getUniqueId()))return;String c=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);if(!Set.of("/login","/register","/changepassword","/cancel").contains(c)){e.setCancelled(true);e.getPlayer().sendMessage("Сначала авторизуйся: /login или /register.");}}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void interact(PlayerInteractEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void breakBlock(BlockBreakEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void place(BlockPlaceEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
+    private void sendHeader(Player p,String title){p.sendMessage(MINI.deserialize("<#B49AFF><bold>MORHOLLOW</bold></#B49AFF> <#858591>/</#858591> <#F1F1F5>"+title+"</#F1F1F5>"));}
+    private void sendText(Player p,String message){p.sendMessage(MINI.deserialize(message));}
     private void checkTimeouts(){long now=System.currentTimeMillis();for(Player p:Bukkit.getOnlinePlayers()){if(!isAuthenticated(p.getUniqueId())&&now>=deadlines.getOrDefault(p.getUniqueId(),now+1))p.kick(Component.text("Время авторизации истекло. Зайди и введи /login."));}}
     private byte[] derive(char[] password,byte[] salt,int iterations)throws Exception{PBEKeySpec spec=new PBEKeySpec(password,salt,iterations,256);try{return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();}finally{spec.clearPassword();Arrays.fill(password,'\0');}}
     private void saveAccounts()throws IOException{Files.createDirectories(accountsFile.getParent());Path temp=accountsFile.resolveSibling("accounts.yml.tmp");accounts.save(temp.toFile());try{Files.move(temp,accountsFile,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);}catch(java.nio.file.AtomicMoveNotSupportedException e){Files.move(temp,accountsFile,java.nio.file.StandardCopyOption.REPLACE_EXISTING);}}
