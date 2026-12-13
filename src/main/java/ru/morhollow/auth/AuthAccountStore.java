@@ -18,10 +18,11 @@ public final class AuthAccountStore {
     private final YamlConfiguration data;
     private final ConcurrentHashMap<String,AttemptState> attempts=new ConcurrentHashMap<>();
     public AuthAccountStore(YamlConfiguration data){this.data=data;}
-    public synchronized Account register(String name,String password)throws Exception{
+    public synchronized Account register(String name,String password)throws Exception{return register(name,UUID.randomUUID(),password);}
+    public synchronized Account register(String name,UUID playerId,String password)throws Exception{
         if(password.length()<10||password.length()>128)throw new IllegalArgumentException("password length");
         String key=key(name);if(data.contains(key+".hash"))throw new IllegalStateException("exists");
-        byte[] salt=new byte[16];RANDOM.nextBytes(salt);byte[] hash=derive(password.toCharArray(),salt,ITERATIONS);UUID id=UUID.randomUUID();long now=System.currentTimeMillis()/1000L;
+        byte[] salt=new byte[16];RANDOM.nextBytes(salt);byte[] hash=derive(password.toCharArray(),salt,ITERATIONS);UUID id=playerId;long now=System.currentTimeMillis()/1000L;
         data.set(key+".uuid",id.toString());data.set(key+".name",name);data.set(key+".salt",Base64.getEncoder().encodeToString(salt));data.set(key+".hash",Base64.getEncoder().encodeToString(hash));data.set(key+".iterations",ITERATIONS);data.set(key+".created_at",now);data.set(key+".last_login",now);
         return new Account(id,name,now,now);
     }
