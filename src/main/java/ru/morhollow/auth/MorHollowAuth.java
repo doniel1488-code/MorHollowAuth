@@ -91,11 +91,10 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         UUID id=p.getUniqueId();
         authenticated.remove(id);
         String key="accounts."+p.getName().toLowerCase(Locale.ROOT);
+        // A trusted session is intentionally silent: no auth header or success message.
+        if(accounts.contains(key+".hash") && restoreIpSession(p,key)) return;
+
         sendHeader(p,"АВТОРИЗАЦИЯ");
-        if(accounts.contains(key+".hash") && restoreIpSession(p,key)) {
-            sendText(p,"Доверенная IP-сессия восстановлена. Авторизация выполнена.");
-            return;
-        }
         deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);
         if(accounts.contains(key+".hash")) {
             sendText(p,"Аккаунт найден. Для входа введи <#B49AFF>/login</#B49AFF>.");
@@ -202,6 +201,6 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
     private void sendHeader(Player p,String title){p.sendMessage(MINI.deserialize("<#B49AFF><bold>MORHOLLOW</bold></#B49AFF> <#858591>/</#858591> <#F1F1F5>"+title+"</#F1F1F5>"));}
     private void sendText(Player p,String message){p.sendMessage(MINI.deserialize(message));}
     private void checkTimeouts(){long now=System.currentTimeMillis();for(Player p:Bukkit.getOnlinePlayers()){if(!isAuthenticated(p.getUniqueId())&&now>=deadlines.getOrDefault(p.getUniqueId(),now+1))p.kick(Component.text("Время авторизации истекло. Зайди и введи /login."));}}
-    private byte[] derive(char[] password,byte[] salt,int iterations)throws Exception{PBEKeySpec spec=new PBEKeySpec(password,salt,iterations,256);try{return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();}finally{spec.clearPassword();Arrays.fill(password,'\0');}}
+    private byte[] derive(char[] password,byte[] salt,int iterations)throws Exception{PBEKeySpec spec=new PBEKeySpec(password,salt,iterations,256);try{return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();}finally{spec.clearPassword();Arrays.fill(password,'\\0');}}
     private void saveAccounts()throws IOException{Files.createDirectories(accountsFile.getParent());Path temp=accountsFile.resolveSibling("accounts.yml.tmp");accounts.save(temp.toFile());try{Files.move(temp,accountsFile,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE);}catch(java.nio.file.AtomicMoveNotSupportedException e){Files.move(temp,accountsFile,java.nio.file.StandardCopyOption.REPLACE_EXISTING);}}
 }
