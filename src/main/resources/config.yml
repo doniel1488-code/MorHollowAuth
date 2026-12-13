@@ -2,3 +2,9 @@ login-timeout-seconds: 45
 minimum-password-length: 10
 maximum-failed-attempts: 5
 lockout-seconds: 300
+
+# Automatically restore login from the same public IP address.
+# Warning: players sharing one public IP also share this trusted session.
+ip-sessions:
+  enabled: true
+  duration-days: 7
