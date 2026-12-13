@@ -1,0 +1,8 @@
+name: MorHollowAuth
+version: 0.1.0
+main: ru.morhollow.auth.MorHollowAuth
+api-version: '1.21.11'
+commands:
+  register: {description: Register account, usage: /register <password> <repeat>}
+  login: {description: Login, usage: /login <password>}
+  changepassword: {description: Change password, usage: /changepassword <current> <new>}
