@@ -79,7 +79,7 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         } catch(Exception e){getLogger().severe("Account operation failed: "+e.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");return true;}
         return false;
     }
-    @EventHandler public void join(PlayerJoinEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+e.getPlayer().getName().toLowerCase(Locale.ROOT);e.getPlayer().sendMessage("§5MorHollow §8/ §dАвторизация");e.getPlayer().sendMessage(accounts.contains(key+".hash")?"§7Войди: §f/login <пароль>":"§7Создай аккаунт: §f/register <пароль> <повтор>");}
+    @EventHandler public void join(PlayerJoinEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+e.getPlayer().getName().toLowerCase(Locale.ROOT);e.getPlayer().sendMessage("§5MorHollow §8/ §dАвторизация");e.getPlayer().sendMessage(accounts.contains(key+".hash")?"§7Войди: §f/login":"§7Создай аккаунт: §f/register");}
     @EventHandler public void quit(PlayerQuitEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.remove(id);failures.remove(id);pending.remove(id);registrationPassword.remove(id);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void move(PlayerMoveEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId())&&e.getTo()!=null&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getZ()!=e.getTo().getZ()))e.setTo(e.getFrom());}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void chat(AsyncChatEvent e){
@@ -97,7 +97,7 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             }
             if(step.equals("register-repeat")){
                 String first=registrationPassword.remove(id);pending.remove(id);if(first==null||!first.equals(secret)){p.sendMessage("Пароли не совпали. Повтори /register.");return;}
-                accountStore.register(p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
+                accountStore.register(id,p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
             }
             if(step.equals("login")){
                 pending.remove(id);AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
