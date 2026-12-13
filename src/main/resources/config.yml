@@ -1,0 +1,4 @@
+login-timeout-seconds: 45
+minimum-password-length: 10
+maximum-failed-attempts: 5
+lockout-seconds: 300
