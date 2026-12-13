@@ -54,18 +54,21 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         Bukkit.getScheduler().runTaskTimer(this,this::checkTimeouts,20L,20L);
         getLogger().info("MorHollowAuth enabled with PBKDF2-HMAC-SHA256 password hashes.");
     }
-    @Override public void onDisable() { authenticated.clear(); deadlines.clear(); }
+    @Override public void onDisable() { authenticated.clear(); deadlines.clear(); pending.clear(); registrationPassword.clear(); failures.clear(); lockedUntil.clear(); }
     public boolean onCommand(CommandSender sender,Command command,String label,String[] args) {
         if (!(sender instanceof Player p)) { sender.sendMessage("Команда доступна игроку в игре."); return true; }
         String name=command.getName().toLowerCase(Locale.ROOT), key="accounts."+p.getName().toLowerCase(Locale.ROOT);
         try {
+            if (name.equals("cancel")) { pending.remove(p.getUniqueId()); registrationPassword.remove(p.getUniqueId()); p.sendMessage("§7[§dMorHollow§7] §fТекущий ввод отменён."); return true; }
             if (name.equals("register")) {
-                if(args.length!=0){p.sendMessage("Для безопасности введи /register без пароля, затем ответь в чате.");return true;}
+                if(args.length!=0){p.sendMessage("§7[§dMorHollow§7] §fНе указывай пароль в команде. Введи §d/register§f без аргументов.");return true;}
+                if(pending.containsKey(p.getUniqueId())){p.sendMessage("§7[§dMorHollow§7] §fСначала заверши текущий шаг или введи §d/cancel§f.");return true;}
                 if(accounts.contains(key+".hash")){p.sendMessage("Аккаунт уже создан. Используй /login.");return true;}
                 pending.put(p.getUniqueId(),"register-first");p.sendMessage("Введи новый пароль в чат. Сообщение не будет опубликовано.");return true;
             }
             if (name.equals("login")) {
-                if(args.length!=0){p.sendMessage("Для безопасности введи /login без пароля, затем ответь в чате.");return true;}
+                if(args.length!=0){p.sendMessage("§7[§dMorHollow§7] §fНе указывай пароль в команде. Введи §d/login§f без аргументов.");return true;}
+                if(pending.containsKey(p.getUniqueId())){p.sendMessage("§7[§dMorHollow§7] §fСначала заверши текущий шаг или введи §d/cancel§f.");return true;}
                 if(!accounts.contains(key+".hash")){p.sendMessage("Сначала создай аккаунт командой /register.");return true;}
                 UUID id=p.getUniqueId();if(lockedUntil.getOrDefault(id,0L)>System.currentTimeMillis()){p.kick(Component.text("Слишком много попыток входа."));return true;}
                 pending.put(id,"login");p.sendMessage("Введи пароль в чат. Сообщение не будет опубликовано.");
@@ -73,13 +76,14 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             }
             if(name.equals("changepassword")){
                 if(!isAuthenticated(p.getUniqueId())){p.sendMessage("Сначала войди в аккаунт.");return true;}
-                if(args.length!=0){p.sendMessage("Для безопасности введи /changepassword без пароля.");return true;}
+                if(args.length!=0){p.sendMessage("§7[§dMorHollow§7] §fНе указывай пароль в команде. Введи §d/changepassword§f без аргументов.");return true;}
+                if(pending.containsKey(p.getUniqueId())){p.sendMessage("§7[§dMorHollow§7] §fСначала заверши текущий шаг или введи §d/cancel§f.");return true;}
                 pending.put(p.getUniqueId(),"change-current");p.sendMessage("Введи текущий пароль в чат. Сообщение не будет опубликовано.");return true;
             }
         } catch(Exception e){getLogger().severe("Account operation failed: "+e.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");return true;}
         return false;
     }
-    @EventHandler public void join(PlayerJoinEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+e.getPlayer().getName().toLowerCase(Locale.ROOT);e.getPlayer().sendMessage("§5MorHollow §8/ §dАвторизация");e.getPlayer().sendMessage(accounts.contains(key+".hash")?"§7Войди: §f/login":"§7Создай аккаунт: §f/register");}
+    @EventHandler public void join(PlayerJoinEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+e.getPlayer().getName().toLowerCase(Locale.ROOT);e.getPlayer().sendMessage("§8§m--------------------------------");e.getPlayer().sendMessage("§5§lMORHOLLOW §8/ §dАВТОРИЗАЦИЯ");e.getPlayer().sendMessage(accounts.contains(key+".hash")?"§7Аккаунт найден. Для входа введи §d/login§7.":"§7Добро пожаловать! Для регистрации введи §d/register§7.");e.getPlayer().sendMessage("§8Пароль вводится следующим сообщением и не публикуется.");e.getPlayer().sendMessage("§8Для отмены ввода: §f/cancel");e.getPlayer().sendMessage("§8§m--------------------------------");}
     @EventHandler public void quit(PlayerQuitEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.remove(id);failures.remove(id);pending.remove(id);registrationPassword.remove(id);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void move(PlayerMoveEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId())&&e.getTo()!=null&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getZ()!=e.getTo().getZ()))e.setTo(e.getFrom());}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void chat(AsyncChatEvent e){
@@ -92,27 +96,27 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         UUID id=p.getUniqueId();String key="accounts."+p.getName().toLowerCase(Locale.ROOT);
         try{
             if(step.equals("register-first")){
-                int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){pending.remove(id);p.sendMessage("Пароль должен содержать от "+min+" до 128 символов. Повтори /register.");return;}
+                int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){pending.put(id,"register-first");p.sendMessage("§cПароль должен содержать от "+min+" до 128 символов. Введи пароль ещё раз. Для отмены — /cancel.");return;}
                 registrationPassword.put(id,secret);pending.put(id,"register-repeat");p.sendMessage("Повтори пароль в чате.");return;
             }
             if(step.equals("register-repeat")){
-                String first=registrationPassword.remove(id);pending.remove(id);if(first==null||!first.equals(secret)){p.sendMessage("Пароли не совпали. Повтори /register.");return;}
+                String first=registrationPassword.remove(id);if(first==null||!first.equals(secret)){pending.put(id,"register-first");p.sendMessage("§cПароли не совпали. Начни ввод заново — отправь новый пароль. Для отмены — /cancel.");return;}pending.remove(id);
                 accountStore.register(id,p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
             }
             if(step.equals("login")){
-                pending.remove(id);AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
+                AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
                 boolean valid=account!=null&&account.id().equals(id);
-                if(valid){authenticated.add(id);deadlines.remove(id);failures.remove(id);p.sendMessage("Авторизация прошла успешно.");}else{int n=failures.merge(id,1,Integer::sum);p.sendMessage("Неверный пароль. Попыток: "+n+"/5");if(n>=5){lockedUntil.put(id,System.currentTimeMillis()+300000);p.kick(Component.text("Слишком много неверных паролей."));}}return;
+                if(valid){pending.remove(id);authenticated.add(id);deadlines.remove(id);failures.remove(id);p.sendMessage("§a§lГотово! §fТы успешно вошёл в аккаунт.");}else{int max=getConfig().getInt("maximum-failed-attempts",5);int n=failures.merge(id,1,Integer::sum);if(n>=max){pending.remove(id);long lockSeconds=getConfig().getLong("lockout-seconds",300);lockedUntil.put(id,System.currentTimeMillis()+lockSeconds*1000L);p.kick(Component.text("Слишком много неверных паролей. Попробуй позже."));}else{pending.put(id,"login");p.sendMessage("§cНеверный пароль. Осталось попыток: "+(max-n)+". Введи пароль ещё раз или /cancel.");}}return;
             }
             if(step.equals("change-current")){
                 byte[] salt=Base64.getDecoder().decode(accounts.getString(key+".salt"));byte[] expected=Base64.getDecoder().decode(accounts.getString(key+".hash"));
-                if(!MessageDigest.isEqual(expected,derive(secret.toCharArray(),salt,accounts.getInt(key+".iterations",ITERATIONS)))){pending.remove(id);p.sendMessage("Текущий пароль неверен.");return;}
+                if(!MessageDigest.isEqual(expected,derive(secret.toCharArray(),salt,accounts.getInt(key+".iterations",ITERATIONS)))){pending.put(id,"change-current");p.sendMessage("§cТекущий пароль неверен. Попробуй ещё раз или введи /cancel.");return;}
                 pending.put(id,"change-new");p.sendMessage("Введи новый пароль в чат.");return;
             }
-            if(step.equals("change-new")){pending.remove(id);int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){p.sendMessage("Недопустимая длина нового пароля.");return;}byte[] salt=new byte[16];RANDOM.nextBytes(salt);accounts.set(key+".salt",Base64.getEncoder().encodeToString(salt));accounts.set(key+".hash",Base64.getEncoder().encodeToString(derive(secret.toCharArray(),salt,ITERATIONS)));saveAccounts();p.sendMessage("Пароль изменён.");}
+            if(step.equals("change-new")){int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){pending.put(id,"change-new");p.sendMessage("§cНовый пароль должен содержать от "+min+" до 128 символов. Попробуй ещё раз или /cancel.");return;}pending.remove(id);byte[] salt=new byte[16];RANDOM.nextBytes(salt);accounts.set(key+".salt",Base64.getEncoder().encodeToString(salt));accounts.set(key+".hash",Base64.getEncoder().encodeToString(derive(secret.toCharArray(),salt,ITERATIONS)));saveAccounts();p.sendMessage("Пароль изменён.");}
         }catch(Exception ex){pending.remove(id);registrationPassword.remove(id);getLogger().severe("Account operation failed: "+ex.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");}
     }
-    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void command(PlayerCommandPreprocessEvent e){if(isAuthenticated(e.getPlayer().getUniqueId()))return;String c=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);if(!Set.of("/login","/register","/changepassword").contains(c)){e.setCancelled(true);e.getPlayer().sendMessage("Сначала авторизуйся: /login или /register.");}}
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void command(PlayerCommandPreprocessEvent e){if(isAuthenticated(e.getPlayer().getUniqueId()))return;String c=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);if(!Set.of("/login","/register","/changepassword","/cancel").contains(c)){e.setCancelled(true);e.getPlayer().sendMessage("Сначала авторизуйся: /login или /register.");}}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void interact(PlayerInteractEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void breakBlock(BlockBreakEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void place(BlockPlaceEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
