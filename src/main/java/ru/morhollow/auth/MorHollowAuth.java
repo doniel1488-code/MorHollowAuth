@@ -12,8 +12,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.Mac;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Bukkit;
@@ -47,11 +49,13 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
     private YamlConfiguration accounts;
     private Path accountsFile;
     private AuthAccountStore accountStore;
+    private byte[] sessionHmacKey;
     public boolean isAuthenticated(UUID id) { return authenticated.contains(id); }
 
     @Override public void onEnable() {
         saveDefaultConfig(); accountsFile=getDataFolder().toPath().resolve("accounts.yml");
         accounts=YamlConfiguration.loadConfiguration(accountsFile.toFile());accountStore=new AuthAccountStore(accounts);
+        try { loadSessionHmacKey(); } catch (IOException ex) { getLogger().severe("Cannot load IP-session signing key: "+ex.getMessage()); Bukkit.getPluginManager().disablePlugin(this); return; }
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTaskTimer(this,this::checkTimeouts,20L,20L);
         getLogger().info("MorHollowAuth enabled with PBKDF2-HMAC-SHA256 password hashes.");
@@ -82,7 +86,24 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
         } catch(Exception e){getLogger().severe("Account operation failed: "+e.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");return true;}
         return false;
     }
-    @EventHandler public void join(PlayerJoinEvent e){Player p=e.getPlayer();UUID id=p.getUniqueId();authenticated.remove(id);deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);String key="accounts."+p.getName().toLowerCase(Locale.ROOT);sendHeader(p,"АВТОРИЗАЦИЯ");if(accounts.contains(key+".hash")){sendText(p,"Аккаунт найден. Для входа введи <#B49AFF>/login</#B49AFF>.");}else{sendText(p,"Аккаунт не найден. Для регистрации введи <#B49AFF>/register</#B49AFF>.");}sendText(p,"Пароль вводится следующим сообщением и не публикуется.");sendText(p,"Для отмены ввода: <#B49AFF>/cancel</#B49AFF>.");}
+    @EventHandler public void join(PlayerJoinEvent e) {
+        Player p=e.getPlayer();
+        UUID id=p.getUniqueId();
+        authenticated.remove(id);
+        String key="accounts."+p.getName().toLowerCase(Locale.ROOT);
+        // A trusted session is intentionally silent: no auth header or success message.
+        if(accounts.contains(key+".hash") && restoreIpSession(p,key)) return;
+
+        sendHeader(p,"АВТОРИЗАЦИЯ");
+        deadlines.put(id,System.currentTimeMillis()+getConfig().getInt("login-timeout-seconds",45)*1000L);
+        if(accounts.contains(key+".hash")) {
+            sendText(p,"Аккаунт найден. Для входа введи <#B49AFF>/login</#B49AFF>.");
+        } else {
+            sendText(p,"Аккаунт не найден. Для регистрации введи <#B49AFF>/register</#B49AFF>.");
+        }
+        sendText(p,"Пароль вводится следующим сообщением и не публикуется.");
+        sendText(p,"Для отмены ввода: <#B49AFF>/cancel</#B49AFF>.");
+    }
     @EventHandler public void quit(PlayerQuitEvent e){UUID id=e.getPlayer().getUniqueId();authenticated.remove(id);deadlines.remove(id);failures.remove(id);pending.remove(id);registrationPassword.remove(id);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void move(PlayerMoveEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId())&&e.getTo()!=null&&(e.getFrom().getX()!=e.getTo().getX()||e.getFrom().getZ()!=e.getTo().getZ()))e.setTo(e.getFrom());}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void chat(AsyncChatEvent e){
@@ -100,25 +121,83 @@ public final class MorHollowAuth extends JavaPlugin implements Listener {
             }
             if(step.equals("register-repeat")){
                 String first=registrationPassword.remove(id);pending.remove(id);if(first==null||!first.equals(secret)){p.sendMessage("Пароли не совпали. Повтори /register.");return;}
-                accountStore.register(p.getName(),secret);saveAccounts();authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
+                accountStore.register(p.getName(),secret);saveAccounts();saveIpSession(p,key);authenticated.add(id);deadlines.remove(id);p.sendMessage("Аккаунт создан, вход выполнен.");return;
             }
             if(step.equals("login")){
                 pending.remove(id);AuthAccountStore.Account account=accountStore.authenticate(p.getName(),secret);saveAccounts();
                 boolean valid=account!=null;
-                if(valid){authenticated.add(id);deadlines.remove(id);failures.remove(id);p.sendMessage("Авторизация прошла успешно.");}else{int n=failures.merge(id,1,Integer::sum);p.sendMessage("Неверный пароль. Попыток: "+n+"/5");if(n>=5){lockedUntil.put(id,System.currentTimeMillis()+300000);p.kick(Component.text("Слишком много неверных паролей."));}}return;
+                if(valid){saveIpSession(p,key);authenticated.add(id);deadlines.remove(id);failures.remove(id);p.sendMessage("Авторизация прошла успешно.");}else{int n=failures.merge(id,1,Integer::sum);p.sendMessage("Неверный пароль. Попыток: "+n+"/5");if(n>=5){lockedUntil.put(id,System.currentTimeMillis()+300000);p.kick(Component.text("Слишком много неверных паролей."));}}return;
             }
             if(step.equals("change-current")){
                 byte[] salt=Base64.getDecoder().decode(accounts.getString(key+".salt"));byte[] expected=Base64.getDecoder().decode(accounts.getString(key+".hash"));
                 if(!MessageDigest.isEqual(expected,derive(secret.toCharArray(),salt,accounts.getInt(key+".iterations",ITERATIONS)))){pending.remove(id);p.sendMessage("Текущий пароль неверен.");return;}
                 pending.put(id,"change-new");p.sendMessage("Введи новый пароль в чат.");return;
             }
-            if(step.equals("change-new")){pending.remove(id);int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){p.sendMessage("Недопустимая длина нового пароля.");return;}byte[] salt=new byte[16];RANDOM.nextBytes(salt);accounts.set(key+".salt",Base64.getEncoder().encodeToString(salt));accounts.set(key+".hash",Base64.getEncoder().encodeToString(derive(secret.toCharArray(),salt,ITERATIONS)));saveAccounts();p.sendMessage("Пароль изменён.");}
+            if(step.equals("change-new")){pending.remove(id);int min=getConfig().getInt("minimum-password-length",10);if(secret.length()<min||secret.length()>128){p.sendMessage("Недопустимая длина нового пароля.");return;}byte[] salt=new byte[16];RANDOM.nextBytes(salt);accounts.set(key+".salt",Base64.getEncoder().encodeToString(salt));accounts.set(key+".hash",Base64.getEncoder().encodeToString(derive(secret.toCharArray(),salt,ITERATIONS)));saveAccounts();saveIpSession(p,key);p.sendMessage("Пароль изменён.");}
         }catch(Exception ex){pending.remove(id);registrationPassword.remove(id);getLogger().severe("Account operation failed: "+ex.getClass().getSimpleName());p.sendMessage("Не удалось выполнить операцию. Обратись к администрации.");}
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void command(PlayerCommandPreprocessEvent e){if(isAuthenticated(e.getPlayer().getUniqueId()))return;String c=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);if(!Set.of("/login","/register","/changepassword","/cancel").contains(c)){e.setCancelled(true);e.getPlayer().sendMessage("Сначала авторизуйся: /login или /register.");}}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void interact(PlayerInteractEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void breakBlock(BlockBreakEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void place(BlockPlaceEvent e){if(!isAuthenticated(e.getPlayer().getUniqueId()))e.setCancelled(true);}
+    private void loadSessionHmacKey() throws IOException {
+        Path keyFile=getDataFolder().toPath().resolve("session.key");
+        Files.createDirectories(keyFile.getParent());
+        if(Files.exists(keyFile)) {
+            try {
+                byte[] loaded=Base64.getDecoder().decode(Files.readString(keyFile).trim());
+                if(loaded.length>=32) { sessionHmacKey=loaded; return; }
+            } catch(IllegalArgumentException ignored) {
+                getLogger().warning("Stored IP-session key is invalid; existing trusted sessions will be reset.");
+            }
+        }
+        sessionHmacKey=new byte[32];
+        RANDOM.nextBytes(sessionHmacKey);
+        Files.writeString(keyFile,Base64.getEncoder().encodeToString(sessionHmacKey));
+    }
+
+    private String currentIpHash(Player player) {
+        if(player.getAddress()==null || player.getAddress().getAddress()==null) return null;
+        try {
+            Mac mac=Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(sessionHmacKey,"HmacSHA256"));
+            return Base64.getEncoder().encodeToString(mac.doFinal(player.getAddress().getAddress().getAddress()));
+        } catch(Exception ex) {
+            getLogger().warning("Could not calculate trusted IP-session fingerprint: "+ex.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private boolean restoreIpSession(Player player,String accountKey) {
+        if(!getConfig().getBoolean("ip-sessions.enabled",true)) return false;
+        String stored=accounts.getString(accountKey+".trusted_ip_hash");
+        if(stored==null || stored.isBlank()) return false;
+        long expires=accounts.getLong(accountKey+".trusted_ip_expires_at",0L);
+        String current=currentIpHash(player);
+        boolean valid=current!=null && expires>System.currentTimeMillis()/1000L
+            && MessageDigest.isEqual(stored.getBytes(java.nio.charset.StandardCharsets.UTF_8),current.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if(valid) {
+            authenticated.add(player.getUniqueId());
+            deadlines.remove(player.getUniqueId());
+            return true;
+        }
+        accounts.set(accountKey+".trusted_ip_hash",null);
+        accounts.set(accountKey+".trusted_ip_expires_at",null);
+        try { saveAccounts(); } catch(IOException ex) { getLogger().warning("Could not clear expired IP session: "+ex.getMessage()); }
+        return false;
+    }
+
+    private void saveIpSession(Player player,String accountKey) throws IOException {
+        if(!getConfig().getBoolean("ip-sessions.enabled",true)) return;
+        String fingerprint=currentIpHash(player);
+        if(fingerprint==null) return;
+        long days=Math.max(1L,Math.min(365L,getConfig().getLong("ip-sessions.duration-days",7L)));
+        long expires=System.currentTimeMillis()/1000L+days*24L*60L*60L;
+        accounts.set(accountKey+".trusted_ip_hash",fingerprint);
+        accounts.set(accountKey+".trusted_ip_expires_at",expires);
+        saveAccounts();
+    }
+
     private void sendHeader(Player p,String title){p.sendMessage(MINI.deserialize("<#B49AFF><bold>MORHOLLOW</bold></#B49AFF> <#858591>/</#858591> <#F1F1F5>"+title+"</#F1F1F5>"));}
     private void sendText(Player p,String message){p.sendMessage(MINI.deserialize(message));}
     private void checkTimeouts(){long now=System.currentTimeMillis();for(Player p:Bukkit.getOnlinePlayers()){if(!isAuthenticated(p.getUniqueId())&&now>=deadlines.getOrDefault(p.getUniqueId(),now+1))p.kick(Component.text("Время авторизации истекло. Зайди и введи /login."));}}
